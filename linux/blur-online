@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# Blur Online tunnel control for Linux.
+#
+#   blur-online on       start the tunnel
+#   blur-online off      stop the tunnel (Blur stays open)
+#   blur-online toggle   one-button on/off
+#   blur-online status   state, overlay address, peers
+#   blur-online lobby    make sure Blur's lobby search goes through the tunnel
+#   blur-online voice    join built-in group voice, initially muted
+#   blur-online logs     recent service log lines
+#
+# The network secret lives in /etc/blur-online/secret.env (0600 root) and is
+# never printed. The EasyTier RPC returns a config dump that contains it, so
+# only the safe fields below are ever shown.
+set -euo pipefail
+
+UNIT="${BLUR_ONLINE_UNIT:-blur-online.service}"
+RUNTIME_DIR="${BLUR_ONLINE_RUNTIME_DIR:-/opt/blur-online/runtime/2.6.4}"
+CLI="$RUNTIME_DIR/easytier-cli"
+RPC="${BLUR_ONLINE_RPC:-127.0.0.1:15889}"
+BROADCAST="${BLUR_ONLINE_BROADCAST:-/usr/local/lib/blur-online/blur-online-broadcast}"
+RELAY_HOSTNAME="blur-relay"
+UNIT_FILE=/etc/systemd/system/blur-online.service
+
+endpoint() {
+    local found
+    found="$(sed -n 's|.*--peers udp://\([^ ]*\).*|\1|p' "$UNIT_FILE" 2>/dev/null || true)"
+    echo "${found:-unknown}"
+}
+
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "Blur Online" "$1" "${2:-}" >/dev/null 2>&1 || true
+    fi
+}
+
+die() {
+    echo "error: $*" >&2
+    notify "Blur Online" "$*"
+    exit 1
+}
+
+active() {
+    systemctl is-active --quiet "$UNIT"
+}
+
+node_ip() {
+    timeout 3s "$CLI" -p "$RPC" -o json node 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+addr = data.get("ipv4_addr") or ""
+print(addr.split("/")[0])
+' 2>/dev/null || true
+}
+
+peers() {
+    timeout 3s "$CLI" -p "$RPC" -o json peer 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+if not isinstance(data, list):
+    raise SystemExit(1)
+for p in data:
+    ip = p.get("ipv4") or ""
+    cost = p.get("cost") or ""
+    host = p.get("hostname") or ""
+    if not ip or cost.lower() == "local" or host == "blur-relay":
+        continue
+    print(ip, host, cost, sep="\t")
+' 2>/dev/null
+}
+
+wait_for_ip() {
+    local ip=""
+    for _ in $(seq 1 20); do
+        ip="$(node_ip)"
+        if [[ -n "$ip" ]]; then
+            printf '%s' "$ip"
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+cmd_on() {
+    systemctl start "$UNIT" || die "Could not start the tunnel. Run: sudo systemctl start $UNIT"
+    local ip
+    if ip="$(wait_for_ip)"; then
+        notify "Tunnel on" "$ip"
+        echo "Tunnel on: $ip"
+    else
+        notify "Tunnel starting" "No overlay address yet. Check: blur-online status"
+        echo "Tunnel started, waiting for an overlay address."
+    fi
+}
+
+cmd_off() {
+    systemctl stop "$UNIT" || die "Could not stop the tunnel. Run: sudo systemctl stop $UNIT"
+    notify "Tunnel off" "Blur stays open."
+    echo "Tunnel off. Blur was not touched."
+}
+
+cmd_toggle() {
+    if active; then
+        cmd_off
+    else
+        cmd_on
+    fi
+}
+
+cmd_status() {
+    if ! active; then
+        echo "Tunnel: off"
+        echo "Endpoint: $(endpoint)"
+        echo "Use: blur-online on"
+        return 0
+    fi
+    local ip
+    ip="$(node_ip)"
+    echo "Tunnel: on"
+    echo "Address: ${ip:-waiting for the overlay address}"
+    echo "Endpoint: $(endpoint)"
+    local list
+    list="$(peers)" || die "Cannot check tunnel peers. Wait for the tunnel and try again."
+    if [[ -n "$ip" && -n "$list" ]] && printf '%s\n' "$list" | cut -f1 | grep -qx "$ip"; then
+        echo "WARNING: another player also reports $ip; unicast will not work."
+        echo "This PC is fixed at .254, so ask the other player to restart Blur Online."
+    fi
+    if [[ -n "$list" ]]; then
+        echo "Peers:"
+        printf '%s\n' "$list" | while IFS=$'\t' read -r pip phost pcost; do
+            printf '  %s  %s  %s\n' "$pip" "$phost" "$pcost"
+        done
+    else
+        echo "Peers: none yet"
+    fi
+    if "$BROADCAST" check; then
+        echo "LAN discovery: through the tunnel"
+    else
+        echo "LAN discovery: not routed yet (run: blur-online lobby)"
+    fi
+}
+
+cmd_lobby() {
+    active || die "Turn the tunnel on first: blur-online on"
+    local src
+    src="$(node_ip)"
+    [[ -n "$src" ]] || die "No overlay address yet. Try again in a few seconds."
+
+    local list
+    list="$(peers)" || die "Cannot check tunnel peers. Wait for the tunnel and try again."
+    if [[ -n "$list" ]] && printf '%s\n' "$list" | cut -f1 | grep -qx "$src"; then
+        die "Overlay address collision: $src is this PC and another player. Ask them to restart Blur Online."
+    fi
+
+    # Blur's own query (with the request ID it will match the answer against)
+    # has to enter the tunnel; see blur-online-broadcast.
+    if ! "$BROADCAST" check; then
+        if [[ "$(id -u)" -eq 0 ]]; then
+            "$BROADCAST" up || die "The tunnel interface is not ready. Try again in a few seconds."
+        elif command -v pkexec >/dev/null 2>&1; then
+            pkexec "$BROADCAST" up || die "Could not route LAN discovery. Run: sudo blur-online lobby"
+        else
+            die "Routing LAN discovery needs root. Run: sudo blur-online lobby"
+        fi
+    fi
+    echo "LAN discovery: through the tunnel ($src)"
+
+    if [[ -z "$list" ]]; then
+        echo "No other player is connected yet. Ask them to open Blur Online and connect."
+    else
+        echo "Players:"
+        printf '%s\n' "$list" | while IFS=$'\t' read -r pip phost _; do
+            printf '  %s  %s\n' "$pip" "$phost"
+        done
+    fi
+    echo "In Blur open Multiplayer → LAN and wait a few seconds; Blur searches in bursts."
+    notify "LAN discovery on" "In Blur open Multiplayer → LAN."
+}
+
+cmd_voice() {
+    local host=10.77.50.254 server dir list binary
+    (( EUID != 0 )) || die "Run voice as your desktop user."
+    active && [[ "$(node_ip)" == "$host" ]] &&
+        ip -4 -o addr show dev easytier0 | grep -Fq " inet $host/" ||
+        die "Start the Linux tunnel with blur-online on and wait for $host."
+    list="$(peers)" || die "Cannot verify peer addresses. Wait for the tunnel and try again."
+    if cut -f1 <<<"$list" | grep -Fqx "$host"; then
+        die "Another player has $host. Resolve the address conflict before using voice."
+    fi
+    case "${1:-native}" in
+        native)
+            local prefix
+            prefix="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+            binary="$prefix/lib/blur-online/blur-online-voice"
+            if [[ -x "$prefix/dist/blur-online-voice" && -d "$prefix/client/voice" ]]; then
+                binary="$prefix/dist/blur-online-voice"
+            elif [[ ! -x "$binary" ]]; then
+                binary=/usr/local/lib/blur-online/blur-online-voice
+            fi
+            [[ -x "$binary" ]] || die "Run scripts/build-linux-voice.sh and reinstall the Linux helper."
+            exec "$binary"
+            ;;
+        host)
+            server="$(command -v mumble-server || command -v murmurd)" ||
+                die "Install the Mumble server package first."
+            umask 077
+            dir="${XDG_STATE_HOME:-$HOME/.local/state}/blur-online/voice"
+            mkdir -p "$dir"
+            cd "$dir"
+            # Keep the generated server certificate across sessions. Never
+            # inherit a system server's wildcard listener or admin interface.
+            if [[ ! -e voice.key && ! -e voice.crt ]]; then
+                openssl req -x509 -newkey rsa:3072 -nodes -days 825 \
+                    -subj '/CN=Blur Online voice' -addext "subjectAltName=IP:$host" \
+                    -keyout voice.key -out voice.crt 2>/dev/null ||
+                    die "Could not create a voice certificate. Check OpenSSL and $dir."
+            fi
+            openssl x509 -in voice.crt -checkend 0 -noout >/dev/null && [[ -s voice.key ]] ||
+                die "Check the voice certificate and key in $dir."
+            openssl x509 -in voice.crt -noout -fingerprint -sha256
+            cat > voice.ini <<EOF
+sslCert=voice.crt
+sslKey=voice.key
+database=voice.sqlite
+host=$host
+port=64738
+bonjour=false
+ice=
+users=16
+bandwidth=72000
+EOF
+            echo "Starting voice on $host. Leave this terminal open and run blur-online voice join in another."
+            echo "Press Ctrl+C to stop hosting."
+            # The foreground server belongs to this tunnel instance. A socket
+            # bound only to the IP can become reachable again on the next TUN.
+            exec python3 - "$server" "$PWD/voice.ini" "$UNIT" "$host" <<'PYVOICE'
+import signal, socket, subprocess, sys
+
+server, ini, unit, host = sys.argv[1:]
+interface = "easytier0"
+def active():
+    return subprocess.run(["systemctl","is-active","--quiet",unit], timeout=2).returncode == 0
+def check(index):
+    try:
+        if socket.if_nametoindex(interface) != index or not active():
+            return False
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind((host, 0))
+        return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+def stop(*_):
+    raise SystemExit(0)
+
+index = socket.if_nametoindex(interface)
+if not check(index):
+    raise SystemExit("Tunnel changed before startup")
+child = subprocess.Popen([server, "-fg", "-ini", ini])
+try:
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    while child.poll() is None:
+        try:
+            child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            if not check(index):
+                raise SystemExit("Voice stopped because the tunnel changed")
+    raise SystemExit(child.returncode)
+finally:
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+PYVOICE
+            ;;
+        join)
+            command -v mumble >/dev/null || die "Install the Mumble desktop client first."
+            echo "Always-on-top speakers: enable Configure → Talking UI in Mumble."
+            exec mumble "mumble://$host:64738/"
+            ;;
+        *) die "Use blur-online voice, voice host or voice join." ;;
+    esac
+}
+
+cmd_logs() {
+    journalctl -u "$UNIT" -n 80 --no-pager
+}
+
+usage() {
+    cat <<'EOF'
+Usage: blur-online <command>
+
+  on       Start the private tunnel
+  off      Stop the tunnel; Blur keeps running
+  toggle   Turn the tunnel on or off
+  status   Show state, overlay address and peers
+  lobby    Make sure Blur's LAN search goes through the tunnel
+  voice    Join built-in voice chat muted (legacy Mumble uses voice host or voice join)
+  logs     Show recent tunnel logs
+EOF
+}
+
+case "${1:-}" in
+    on) cmd_on ;;
+    off) cmd_off ;;
+    toggle) cmd_toggle ;;
+    status) cmd_status ;;
+    lobby) cmd_lobby ;;
+    voice) cmd_voice "${2:-native}" ;;
+    logs) cmd_logs ;;
+    ""|-h|--help|help) usage ;;
+    *) usage; exit 2 ;;
+esac

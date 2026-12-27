@@ -1,0 +1,14 @@
+[package]
+name = "blur-online-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Testable core logic for the Blur Online launcher"
+
+[dependencies]
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.140"
+sha2 = "0.10.9"
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
+
+[build-dependencies]

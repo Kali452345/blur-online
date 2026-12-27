@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=Blur Online Tunnel
+Comment=Turn the private Blur LAN on or off
+Exec=/usr/local/bin/blur-online toggle
+Icon=blur-online
+Terminal=false
+Categories=Network;Game;
+Keywords=Blur;EasyTier;LAN;tunnel;
+Actions=TurnOn;TurnOff;Lobby;Voice;
+
+[Desktop Action TurnOn]
+Name=Turn on tunnel
+Exec=/usr/local/bin/blur-online on
+
+[Desktop Action TurnOff]
+Name=Turn off tunnel
+Exec=/usr/local/bin/blur-online off
+
+[Desktop Action Lobby]
+Name=Find Windows lobby
+Exec=/usr/local/bin/blur-online lobby
+
+[Desktop Action Voice]
+Name=Join voice chat
+Exec=/usr/local/bin/blur-online voice

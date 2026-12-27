@@ -1,0 +1,15 @@
+[Unit]
+Description=Narrow INPUT guard for the Blur Online EasyTier TUN
+Before=easytier-blur.service
+After=network-pre.target netfilter-persistent.service ufw.service docker.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/easytier/easytier.env
+ExecStart=/usr/local/sbin/blur-online-firewall.sh up
+ExecStop=/usr/local/sbin/blur-online-firewall.sh down
+
+[Install]
+WantedBy=multi-user.target

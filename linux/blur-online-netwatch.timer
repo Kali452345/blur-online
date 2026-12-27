@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for network changes (Blur Online tunnel)
+Documentation=https://github.com/EasyTier/EasyTier
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=10s
+AccuracySec=1s
+Unit=blur-online-netwatch.service
+
+[Install]
+WantedBy=timers.target

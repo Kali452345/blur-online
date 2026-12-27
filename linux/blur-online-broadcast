@@ -1,0 +1,78 @@
+#!/bin/sh
+# Send Blur's LAN discovery broadcast into the tunnel.
+#
+# Blur looks for lobbies with a UDP broadcast to 255.255.255.255:50001. Linux
+# sends a limited broadcast out of the default-route interface (Wi-Fi or
+# Ethernet), so under Wine that query never reached EasyTier and a
+# Windows-hosted lobby stayed invisible. A /32 route for 255.255.255.255 on
+# easytier0 makes the kernel send it into the tunnel instead, with this PC's
+# overlay address as the source.
+#
+# EasyTier 2.6.4 forwards any packet the TUN gives it for 255.255.255.255 to
+# every peer (peers/peer_manager.rs, is_all_peers_broadcast_ipv4). The Windows
+# host answers unicast and echoes the query's 8-byte request ID, so Blur on
+# Linux accepts the answer. A synthetic query cannot do that: the old
+# `blur-online-nudge.py` used a random ID that Blur never asked for.
+#
+# Side effect while the tunnel is on: any program's limited broadcasts go to
+# the tunnel instead of the home LAN. Subnet broadcasts (192.168.x.255) and
+# DHCP (bound to its own interface) are unaffected. The route disappears with
+# easytier0 when the tunnel stops.
+#
+# This only helps if Blur's socket is not bound to the LAN address. If it is,
+# the kernel sends the broadcast out of that adapter regardless of routes; see
+# docs/linux.md for the tcpdump check.
+#
+#   blur-online-broadcast up      wait for easytier0, then add the route
+#   blur-online-broadcast down    remove the route
+#   blur-online-broadcast check   exit 0 when the route is in place
+set -eu
+
+DEV="${BLUR_ONLINE_DEV:-easytier0}"
+DEST=255.255.255.255/32
+WAIT="${BLUR_ONLINE_ROUTE_WAIT:-20}"
+
+present() {
+    ip -4 route show exact "$DEST" 2>/dev/null | grep -q " dev $DEV\( \|$\)"
+}
+
+# easytier0 must exist and carry its address; a route on a device that is
+# still down is rejected.
+ready() {
+    ip -4 -o addr show dev "$DEV" 2>/dev/null | grep -q ' inet '
+}
+
+up() {
+    tries=0
+    while :; do
+        if present; then
+            return 0
+        fi
+        if ready; then
+            ip -4 route replace "$DEST" dev "$DEV"
+            return 0
+        fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge "$WAIT" ]; then
+            echo "blur-online-broadcast: $DEV is not up yet; the network watcher will retry" >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+down() {
+    if present; then
+        ip -4 route del "$DEST" dev "$DEV" 2>/dev/null || true
+    fi
+}
+
+case "${1:-}" in
+    up) up ;;
+    down) down ;;
+    check) present ;;
+    *)
+        echo "usage: $0 up|down|check" >&2
+        exit 2
+        ;;
+esac

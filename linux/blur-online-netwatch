@@ -1,0 +1,75 @@
+#!/bin/sh
+# Restart the tunnel when the LAN address changes, and keep the LAN discovery
+# route (blur-online-broadcast) in place while the tunnel runs.
+#
+# EasyTier 2.6.4 binds its outgoing sockets to the local IP it saw when it
+# connected. After a Wi-Fi switch that IP no longer exists and every retry
+# fails with "AddrNotAvailable" until the process is restarted. The tunnel
+# also keeps reporting its old overlay lease, so the UI may still say "Online".
+#
+# Only a physical LAN address is tracked. If Tailscale (or any VPN) takes over
+# the default route, the source becomes a tunnel address and EasyTier still
+# works; restarting there only churns the overlay lease and can cause address
+# collisions. A changed address must also survive two consecutive polls, which
+# filters out DHCP transition races.
+set -eu
+
+STATE="${BLUR_ONLINE_NET_STATE:-/run/blur-online-net.state}"
+PENDING="${BLUR_ONLINE_NET_PENDING:-/run/blur-online-net.pending}"
+UNIT="${BLUR_ONLINE_UNIT:-blur-online.service}"
+ROUTE="${BLUR_ONLINE_ROUTE_GET:-ip -4 route get 1.1.1.1}"
+BROADCAST="${BLUR_ONLINE_BROADCAST:-/usr/local/lib/blur-online/blur-online-broadcast}"
+
+# Keep Blur's discovery broadcast in the tunnel. The route vanishes whenever
+# EasyTier recreates easytier0, and the unit's own attempt can time out on a
+# slow start. Only while the tunnel is running.
+if [ -x "$BROADCAST" ] && systemctl is-active --quiet "$UNIT" 2>/dev/null; then
+    if ! "$BROADCAST" check; then
+        if BLUR_ONLINE_ROUTE_WAIT=1 "$BROADCAST" up 2>/dev/null; then
+            logger -t blur-online "LAN discovery route restored on easytier0" || true
+        fi
+    fi
+fi
+
+route=$($ROUTE 2>/dev/null || true)
+dev=$(printf '%s\n' "$route" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+address=$(printf '%s\n' "$route" | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+case "$address" in
+    ""|169.254.*|127.*|0.0.0.0) rm -f "$PENDING"; exit 0 ;;
+esac
+
+# Wi-Fi and Ethernet only. tailscale*, tun*, tap*, wg*, docker*, br-*, veth*
+# and virbr* are virtual paths and never mean the physical LAN changed.
+case "$dev" in
+    wl* | en* | eth*) ;;
+    *) rm -f "$PENDING"; exit 0 ;;
+esac
+
+previous=$(cat "$STATE" 2>/dev/null || true)
+if [ "$previous" = "$address" ]; then
+    rm -f "$PENDING"
+    exit 0
+fi
+
+# Require the new address on two consecutive polls. DHCP can hand out a
+# transitional address while Wi-Fi roams; restarting on that would churn the
+# overlay lease.
+previous_pending=$(cat "$PENDING" 2>/dev/null || true)
+if [ "$previous_pending" != "$address" ]; then
+    printf '%s\n' "$address" > "$PENDING"
+    exit 0
+fi
+rm -f "$PENDING"
+
+if [ -z "$previous" ]; then
+    printf '%s\n' "$address" > "$STATE"
+    exit 0
+fi
+
+# Commit only after systemd accepts the restart, so a failure is retried.
+if ! systemctl try-restart "$UNIT" >/dev/null 2>&1; then
+    logger -t blur-online "network changed on $dev but tunnel restart failed" || true
+    exit 1
+fi
+printf '%s\n' "$address" > "$STATE"
+logger -t blur-online "network changed ($previous -> $address on $dev)" || true

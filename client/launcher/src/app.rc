@@ -1,0 +1,29 @@
+1 ICON "bluronline.ico"
+
+1 24 "BlurOnline.manifest"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+{
+  BLOCK "StringFileInfo"
+  {
+    BLOCK "040904B0"
+    {
+      VALUE "CompanyName", "Blur Online"
+      VALUE "FileDescription", "Blur Online launcher"
+      VALUE "FileVersion", "1.0.0"
+      VALUE "InternalName", "BlurOnline"
+      VALUE "OriginalFilename", "BlurOnline.exe"
+      VALUE "ProductName", "Blur Online"
+      VALUE "ProductVersion", "1.0.0"
+      VALUE "LegalCopyright", "MIT licensed launcher; upstream components keep their own licences"
+    }
+  }
+  BLOCK "VarFileInfo"
+  {
+    VALUE "Translation", 0x409, 1200
+  }
+}

@@ -1,0 +1,9 @@
+[Unit]
+Description=Restart the Blur Online tunnel after a network change
+Documentation=https://github.com/EasyTier/EasyTier
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/blur-online/blur-online-netwatch
+Nice=10

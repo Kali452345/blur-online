@@ -1,0 +1,12 @@
+.secrets/
+dist/
+third-party/dist/
+build/
+target/
+*.zip
+packaging/runtime-manifest.json
+packaging/.stage/
+# Upstream reference clones, each its own repository
+third-party/blurlink/
+third-party/easytier/
+third-party/easytiergame/
