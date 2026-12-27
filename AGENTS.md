@@ -37,7 +37,7 @@
 ## Build / test
 
 ```sh
-cd client/core && cargo test                 # 39 tests, no Windows needed
+cd client/core && cargo test                 # 41 tests, no Windows needed
 ./packaging/build-runtime.sh                 # needs third-party/dist
 ./scripts/build-client.sh                    # windows-gnu cross build
 bash -n linux/blur-online && sh -n linux/blur-online-broadcast  # Linux helpers

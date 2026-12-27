@@ -202,6 +202,14 @@ away from Docker's published ports. Its health check is clean.
 passes except game detection (no Blur there). The Linux voice app now needs
 glibc 2.39 instead of 2.43. The previous files are in `dist/previous-20261224`.
 
+## Voice rooms, 2026-12-27
+
+* Voice rooms need a code (protocol BVO3). Before this, voice stopped for
+  everyone above 16 players, and two players sharing an address did the same.
+* Players outside the room are greeted every five seconds instead of twice a
+  second.
+* The new relay was tested from outside over UDP and TCP.
+
 ## Open items
 
 1. Run the Windows first-run checklist (app launch, TUN, firewall, selftest).

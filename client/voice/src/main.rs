@@ -43,7 +43,7 @@ mod linux {
                         self.0.panel(ui);
                     });
                     ui.add_space(14.);
-                    ui.label(RichText::new("Everyone in this network room can hear you when you unmute. Use a headset to avoid echo.").size(12.).color(Color32::from_rgb(150,166,189)));
+                    ui.label(RichText::new("Everyone with the same room code can hear you when you unmute. Use a headset to avoid echo.").size(12.).color(Color32::from_rgb(150,166,189)));
                 });
             });
             self.0.overlay(ctx);
@@ -67,7 +67,7 @@ mod linux {
             options,
             Box::new(|cc| {
                 cc.egui_ctx.set_visuals(egui::Visuals::dark());
-                let voice = Voice::new(true);
+                let voice = Voice::new();
                 let link = voice.link();
                 thread::Builder::new()
                     .name("voice-peers".into())

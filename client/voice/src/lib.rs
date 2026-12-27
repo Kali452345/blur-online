@@ -22,6 +22,7 @@ struct State {
     route: Option<Arc<Route>>,
     updated: Option<Instant>,
     joined: bool,
+    room: String,
     mic: bool,
     ptt: bool,
     overlay: bool,
@@ -35,6 +36,7 @@ struct State {
 struct Report {
     running: bool,
     old_client: bool,
+    full: bool,
     members: Vec<Member>,
     level: f32,
     talking: bool,
@@ -83,11 +85,10 @@ pub struct Voice {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Voice {
-    pub fn new(join: bool) -> Self {
+    pub fn new() -> Self {
         let link = Link::default();
         if let Ok(mut s) = link.0.lock() {
             s.overlay = true;
-            s.joined = join;
         }
         let thread_link = link.clone();
         let worker = thread::Builder::new()
@@ -98,6 +99,11 @@ impl Voice {
     }
     pub fn link(&self) -> Link {
         self.link.clone()
+    }
+}
+impl Default for Voice {
+    fn default() -> Self {
+        Self::new()
     }
 }
 impl Drop for Voice {
@@ -162,9 +168,10 @@ fn worker(link: Link) {
             .route
             .clone()
             .filter(|_| state.joined && state.available());
-        if let Some(route) = route {
+        let code = blur_online_core::voice::room_code(&state.room);
+        if let (Some(route), Some(code)) = (route, code) {
             drop(state);
-            let result = run(&link, route);
+            let result = run(&link, route, &code);
             if let Ok(mut s) = link.0.lock() {
                 s.report = Report::default();
                 s.mic = false;
@@ -183,8 +190,8 @@ fn worker(link: Link) {
     }
 }
 
-fn run(link: &Link, mut route: Arc<Route>) -> Result<(), String> {
-    let mut room = Room::open(&route)?;
+fn run(link: &Link, mut route: Arc<Route>, code: &str) -> Result<(), String> {
+    let mut room = Room::open(&route, code)?;
     let mut io = None;
     let mut capturing = false;
     let start = Instant::now();
@@ -201,7 +208,9 @@ fn run(link: &Link, mut route: Arc<Route>) -> Result<(), String> {
         let now = Instant::now();
         let (current, mic, ptt) = {
             let s = link.0.lock().map_err(|_| "Voice controls unavailable")?;
-            if !s.joined || s.shutdown || !s.available() {
+            // Leaving and joining another room can fall between two checks.
+            let same = blur_online_core::voice::room_code(&s.room).as_deref() == Some(code);
+            if !s.joined || s.shutdown || !s.available() || !same {
                 return Ok(());
             }
             (s.route.clone(), s.mic, s.ptt)
@@ -213,7 +222,7 @@ fn run(link: &Link, mut route: Arc<Route>) -> Result<(), String> {
             return Ok(());
         }
         if !Arc::ptr_eq(&current, &route) {
-            room.sync(&current)?;
+            room.sync(&current);
             route = current;
         }
         if now >= next_check {
@@ -296,6 +305,7 @@ fn run(link: &Link, mut route: Arc<Route>) -> Result<(), String> {
             s.report = Report {
                 running: true,
                 old_client: room.old_client(now),
+                full: room.full(now),
                 members: room.members(now),
                 level: meter,
                 talking: mic && now < speech_until,

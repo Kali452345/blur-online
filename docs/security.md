@@ -26,8 +26,8 @@ means:
 * anyone who obtains the executable can join the network;
 * the secret is recoverable by anyone who inspects the binary;
 * the public release is therefore an **open network**: treat everyone on it as
-  a stranger. They can see your PC name and overlay address, join your lobby
-  and hear you in voice chat when you unmute;
+  a stranger. They can see your PC name and overlay address and join your
+  lobby. Voice needs your room code; a short or obvious code can be guessed;
 * rotating the secret on the server and rebuilding cuts off old copies. For a
   private network, run your own relay, build with its key and do not publish
   that build.

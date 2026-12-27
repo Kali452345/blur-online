@@ -110,7 +110,7 @@ impl App {
         let runtime_ok = runtime_error.is_none() && runtime_dir.join("easytier-core.exe").exists();
         let core = runtime_dir.join("easytier-core.exe");
         let cli = runtime_dir.join("easytier-cli.exe");
-        let voice = blur_voice::Voice::new(false);
+        let voice = blur_voice::Voice::new();
         let engine = EngineHandle::spawn(
             core.clone(),
             cli,
@@ -759,11 +759,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.add_space(18.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new("No other players yet")
-                            .color(TEXT)
-                            .size(17.0),
-                    );
+                    ui.label(RichText::new("No other players yet").color(TEXT).size(17.0));
                     ui.label(
                         RichText::new(
                             "Send them BlurOnline.exe. Once they connect, their PC shows up here.",
@@ -1097,12 +1093,7 @@ impl App {
 
         card(ui, CARD, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Network")
-                    .color(TEXT)
-                    .size(15.0)
-                    .strong(),
-            );
+            ui.label(RichText::new("Network").color(TEXT).size(15.0).strong());
             ui.horizontal(|ui| {
                 info_cell(ui, "RELAY", &format!("{}:{}", SERVER_HOST, SERVER_PORT));
                 info_cell(ui, "NETWORK", NETWORK_NAME);

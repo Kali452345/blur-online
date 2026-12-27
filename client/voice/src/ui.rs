@@ -1,5 +1,5 @@
 use crate::{State, Voice};
-use blur_online_core::voice::Quality;
+use blur_online_core::voice::{room_code, Quality};
 use egui::{self, Color32, RichText, ViewportBuilder, ViewportId};
 use std::time::Duration;
 
@@ -41,6 +41,22 @@ fn activity(ui: &mut egui::Ui, active: bool) {
     }
 }
 
+/// Random enough that strangers do not land in a room by chance. Leaves out
+/// characters that are easily confused when read aloud.
+fn new_code() -> Option<String> {
+    const LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let mut bits = getrandom::u64().ok()?;
+    let mut code = String::new();
+    for i in 0..8 {
+        if i == 4 {
+            code.push('-');
+        }
+        code.push(LETTERS[(bits % LETTERS.len() as u64) as usize] as char);
+        bits /= LETTERS.len() as u64;
+    }
+    Some(code)
+}
+
 fn mic_button(ui: &mut egui::Ui, s: &mut State) {
     if ui.button(if s.mic { "Mute" } else { "Unmute" }).clicked() {
         s.mic = !s.mic;
@@ -78,11 +94,29 @@ impl Voice {
                 if ui.button("Leave").clicked() {
                     s.leave();
                 }
+                ui.colored_label(GRAY, format!("Room {}", s.room.trim()));
+                if ui.small_button("Copy code").clicked() {
+                    ui.ctx().copy_text(s.room.trim().to_string());
+                }
             } else {
-                if ui
-                    .add_enabled(ready, egui::Button::new("Join voice"))
-                    .clicked()
-                {
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.room)
+                        .hint_text("Room code")
+                        .char_limit(32)
+                        .desired_width(110.),
+                );
+                let valid = room_code(&s.room).is_some();
+                let join = ui
+                    .add_enabled(ready && valid, egui::Button::new("Join voice"))
+                    .on_disabled_hover_text("Enter a room code of at least 4 letters or digits.");
+                let create = ui.add_enabled(ready, egui::Button::new("New room"));
+                if create.clicked() {
+                    match new_code() {
+                        Some(code) => s.room = code,
+                        None => s.warning = "Cannot create a room code. Type one instead.".into(),
+                    }
+                }
+                if join.clicked() || (create.clicked() && room_code(&s.room).is_some()) {
                     s.joined = true;
                     s.mic = false;
                     s.warning.clear();
@@ -90,7 +124,7 @@ impl Voice {
                 ui.colored_label(
                     GRAY,
                     if ready {
-                        "Shared network room · join muted"
+                        "Share the code with friends · join muted"
                     } else {
                         "Waiting for confirmed tunnel addresses"
                     },
@@ -137,7 +171,10 @@ impl Voice {
                 "Older voice client detected. Update both players to talk.",
             );
         } else if s.report.running && s.report.members.is_empty() {
-            ui.colored_label(GRAY, "Waiting for friends to join voice on this network");
+            ui.colored_label(GRAY, "Waiting for friends to join with this code");
+        }
+        if s.report.full {
+            ui.colored_label(AMBER, "Room is full. Up to 16 people fit in one room.");
         }
         for m in &s.report.members {
             ui.push_id(m.ip, |ui| {

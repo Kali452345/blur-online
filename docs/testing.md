@@ -66,7 +66,7 @@ gameplay success.
 
 | Check | Result |
 | --- | --- |
-| Cross-build for `x86_64-pc-windows-gnu` | succeeds; `BlurOnline.exe` 17,777,664 bytes, SHA256 `366dede1…e109` (2026-12-26). MinGW emitted a corrupt .drectve warning. Static imports and embedded runtime checked |
+| Cross-build for `x86_64-pc-windows-gnu` | succeeds; `BlurOnline.exe` 17,791,488 bytes, SHA256 `9c49db79…3337` (2026-12-27). MinGW emitted a corrupt .drectve warning. Static imports and embedded runtime checked |
 | Embedded runtime | `runtime.zip` 13,696,580 bytes, 10 manifest-verified payload files (plus `.filelist`), per-file SHA256 |
 | Static imports | only standard Windows DLLs (`KERNEL32`, `USER32`, `GDI32`, `OPENGL32`, `SHELL32`, `ole32`, `ws2_32`, `dwmapi`, …) — no missing third-party DLL |
 | Runtime manifest | embedded, `requireAdministrator`, per-monitor DPI, long-path aware |

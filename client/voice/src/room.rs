@@ -1,6 +1,7 @@
 use blur_online_core::voice::{
     playout::{Playout, Step},
-    Body, Packet, Player, Presence, Quality, Route, HEADER, MAX_AUDIO, PORT,
+    proof, Body, Packet, Player, Presence, Proof, Quality, Route, HEADER, MAX_AUDIO, MAX_ROOM,
+    PORT,
 };
 use opus::{Application, Bitrate, Channels, Decoder, Encoder};
 use std::{
@@ -14,6 +15,12 @@ pub const FRAME: usize = 960;
 pub type Pcm = [i16; FRAME];
 pub use blur_online_core::voice::PERIOD;
 
+/// How long a new or recently heard player is greeted twice a second. Everyone
+/// else gets a rare greeting, or a full network would flood the relay.
+const GREET_NEW: Duration = Duration::from_secs(3);
+const GREET_HEARD: Duration = Duration::from_secs(10);
+const GREET_REST: Duration = Duration::from_secs(5);
+
 #[derive(Clone)]
 pub struct Member {
     pub ip: Ipv4Addr,
@@ -26,28 +33,50 @@ pub struct Member {
 struct Listener {
     player: Player,
     presence: Presence,
-    decoder: Decoder,
+    /// Only for players in our room. A decoder for everyone wastes memory.
+    decoder: Option<Decoder>,
     audio: Playout,
     lit_until: Instant,
     retired: u64,
     online: bool,
+    greet_fast_until: Instant,
+    next_greeting: Instant,
+    slot: u32,
 }
 impl Listener {
-    fn new(player: Player, now: Instant) -> Result<Self, String> {
-        Ok(Self {
+    /// `slot` spreads the rare greetings, so a full network does not send or
+    /// receive hundreds of packets in one burst and lose the last ones.
+    fn new(player: Player, now: Instant, slot: u32) -> Self {
+        Self {
             player,
             presence: Presence::default(),
-            decoder: Decoder::new(48000, Channels::Mono).map_err(|e| e.to_string())?,
+            decoder: None,
             audio: Playout::default(),
             lit_until: now,
             retired: 0,
             online: false,
-        })
+            greet_fast_until: now + GREET_NEW,
+            next_greeting: now,
+            slot,
+        }
+    }
+    fn greeting_due(&mut self, now: Instant) -> bool {
+        if now >= self.greet_fast_until && now < self.next_greeting {
+            return false;
+        }
+        self.next_greeting = if now < self.greet_fast_until {
+            now + GREET_REST * (self.slot % 10 + 1) / 10
+        } else {
+            now + GREET_REST
+        };
+        true
     }
     fn reset(&mut self, now: Instant) {
         self.audio.clear();
         self.lit_until = now;
-        let _ = self.decoder.reset_state();
+        if let Some(decoder) = &mut self.decoder {
+            let _ = decoder.reset_state();
+        }
     }
     fn session(&mut self, nonce: u64, now: Instant) {
         if self.presence.nonce != 0 {
@@ -56,6 +85,11 @@ impl Listener {
         self.presence = Presence::session(nonce);
         self.audio = Playout::default();
         self.online = false;
+        if nonce == 0 {
+            self.decoder = None;
+        } else if self.decoder.is_none() {
+            self.decoder = Decoder::new(48000, Channels::Mono).ok();
+        }
         self.reset(now);
     }
     fn state(&mut self, generation: u32, muted: bool, now: Instant) -> bool {
@@ -70,12 +104,15 @@ impl Listener {
         }
     }
     fn mix(&mut self, now: Instant, output: &mut [f32; FRAME], volume: f32) {
+        let Some(decoder) = &mut self.decoder else {
+            return;
+        };
         let mut samples = [0; FRAME];
         let (result, original) = match self.audio.take(now) {
             Step::Silent => return,
-            Step::Frame(data) => (self.decoder.decode(&data, &mut samples, false), true),
-            Step::Repair(next) => (self.decoder.decode(next, &mut samples, true), false),
-            Step::Conceal => (self.decoder.decode(&[], &mut samples, false), false),
+            Step::Frame(data) => (decoder.decode(&data, &mut samples, false), true),
+            Step::Repair(next) => (decoder.decode(next, &mut samples, true), false),
+            Step::Conceal => (decoder.decode(&[], &mut samples, false), false),
         };
         if !matches!(result, Ok(FRAME)) {
             return;
@@ -95,7 +132,10 @@ pub fn level(frame: &Pcm) -> f32 {
 
 pub struct Room {
     socket: UdpSocket,
+    code: String,
     nonce: u64,
+    proof: Proof,
+    full_until: Instant,
     seq: u32,
     generation: u32,
     probe: u32,
@@ -108,7 +148,7 @@ pub struct Room {
 }
 
 impl Room {
-    pub fn open(route: &Route) -> Result<Self, String> {
+    pub fn open(route: &Route, code: &str) -> Result<Self, String> {
         let socket = UdpSocket::bind((route.local, PORT))
             .map_err(|e| format!("Cannot open voice on {} port {PORT}. {e}", route.local))?;
         socket.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -124,7 +164,10 @@ impl Room {
         encoder.set_packet_loss_perc(5).map_err(|e| e.to_string())?;
         let mut room = Self {
             socket,
+            code: code.into(),
             nonce,
+            proof: proof(code, nonce, route.local),
+            full_until: Instant::now(),
             seq: 0,
             generation: 0,
             probe: 0,
@@ -135,19 +178,23 @@ impl Room {
             encoder,
             send_errors: 0,
         };
-        room.sync(route)?;
+        room.sync(route);
         Ok(room)
     }
-    pub fn sync(&mut self, route: &Route) -> Result<(), String> {
+    pub fn sync(&mut self, route: &Route) {
         self.members
             .retain(|ip, m| route.players.get(ip) == Some(&m.player));
         for (ip, player) in &route.players {
             if let std::collections::btree_map::Entry::Vacant(e) = self.members.entry(*ip) {
-                e.insert(Listener::new(player.clone(), Instant::now())?);
+                let slot = ip.octets()[3] as u32 + route.local.octets()[3] as u32;
+                e.insert(Listener::new(player.clone(), Instant::now(), slot));
                 self.hello = Instant::now();
             }
         }
-        Ok(())
+    }
+    /// Someone with our code was turned away because the room is full.
+    pub fn full(&self, now: Instant) -> bool {
+        now < self.full_until
     }
     pub fn old_client(&self, now: Instant) -> bool {
         now < self.old_client_until
@@ -167,6 +214,9 @@ impl Room {
         let mut bytes = [0; HEADER + MAX_AUDIO];
         for (ip, peer) in &mut self.members {
             if hello {
+                if !peer.greeting_due(now) {
+                    continue;
+                }
                 peer.presence.probe(self.probe, now);
             } else if !peer.presence.active(now) {
                 continue;
@@ -192,8 +242,14 @@ impl Room {
         }
         if now >= self.hello {
             self.hello = now + Duration::from_millis(500);
-            self.send(Body::Hello { muted }, now);
+            let proof = self.proof;
+            self.send(Body::Hello { muted, proof }, now);
         }
+        let mut others = self
+            .members
+            .values()
+            .filter(|m| m.presence.nonce != 0 && now < m.greet_fast_until)
+            .count();
         let mut buf = [0; HEADER + MAX_AUDIO + 1];
         // Bound work per tick, even if a peer floods the private port.
         for _ in 0..64 {
@@ -221,14 +277,28 @@ impl Room {
                 continue;
             };
             let Some(p) = Packet::parse(&buf[..size]) else {
-                if size == 25 && buf.starts_with(b"BVO1") && buf[4] <= 1 {
+                let old = (size == 25 && buf.starts_with(b"BVO1"))
+                    || (size == HEADER && buf.starts_with(b"BVO2"));
+                if old && buf[4] <= 1 {
                     self.old_client_until = now + Duration::from_secs(3);
                 }
                 continue;
             };
             let valid = p.echo == self.nonce && p.sender == peer.presence.nonce;
             match p.body {
-                Body::Hello { muted } if p.sender != peer.retired => {
+                // Another room, or a stranger guessing. Stay silent.
+                Body::Hello { proof: shown, .. }
+                    if shown != proof(&self.code, p.sender, *addr.ip()) => {}
+                Body::Hello { muted, .. } if p.sender != peer.retired => {
+                    if peer.presence.nonce == 0 || now >= peer.greet_fast_until {
+                        if others + 1 >= MAX_ROOM {
+                            // Outlasts the gap between two rare greetings.
+                            self.full_until = now + GREET_REST + Duration::from_secs(1);
+                            continue;
+                        }
+                        others += 1;
+                    }
+                    peer.greet_fast_until = now + GREET_HEARD;
                     if peer.presence.nonce != p.sender {
                         peer.session(p.sender, now);
                         self.hello = now;

@@ -14,8 +14,7 @@ fn main() {
     let port = env::var("BLURONLINE_SERVER_PORT").unwrap_or_else(|_| "11010".into());
     let name = env::var("BLURONLINE_NETWORK_NAME").unwrap_or_else(|_| "blur-online".into());
     let secret = env::var("BLURONLINE_NETWORK_SECRET").unwrap_or_default();
-    let relay =
-        env::var("BLURONLINE_RELAY_HOSTNAME").unwrap_or_else(|_| "blur-relay".into());
+    let relay = env::var("BLURONLINE_RELAY_HOSTNAME").unwrap_or_else(|_| "blur-relay".into());
 
     let port: u16 = port.parse().expect("BLURONLINE_SERVER_PORT must be a u16");
     for (label, value) in [("host", &host), ("network name", &name)] {

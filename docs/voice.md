@@ -1,13 +1,14 @@
 # Voice chat while racing
 
-The current builds have one opt-in voice room for the private EasyTier network.
-Windows players can talk without a Linux PC. Each participant sends Opus
+Voice rooms are opt-in and use a code. Only people with the same code can hear
+each other. Windows players can talk without a Linux PC. Each participant sends Opus
 audio to the other people who joined. There is no voice server to configure.
 
 ## Join
 
-1. **Update every voice participant to the December 24 build.** Turn on the tunnel. In Windows,
-   choose **Play → Join voice**. On Linux run `blur-online voice` or
+1. Use the same release as your friends. Turn on the tunnel. In Windows open
+   **Play**. One person selects **New room** and sends the code; the others
+   type it and select **Join voice**. Upper case and dashes do not matter. On Linux run `blur-online voice` or
    choose **Join voice chat** from the tunnel desktop shortcut's actions.
    Leave the voice app open while racing.
 2. You join muted. Check the names in the participant list, put on your
@@ -64,6 +65,8 @@ blur-online voice
 
 * **Waiting for confirmed tunnel addresses** means there is no current,
   unambiguous peer table. Check the tunnel and look for duplicate IPs.
+* **Waiting for friends to join with this code** can also mean that someone
+  typed a different code.
 * **1 in voice** means you joined and no voice peer has responded yet.
   Player count and voice count are separate. Check both PCs joined voice.
   When the Linux firewall filters the tunnel, allow UDP 50124 only on
@@ -78,22 +81,24 @@ blur-online voice
 
 ## Privacy and load
 
-The room includes all participating network members across races. People
-may join after you unmute. Names come from EasyTier hostnames. Treat the
-network as a trusted friend group. A two-way session check confirms voice
-availability, not a person's identity. Audio relies on EasyTier's encrypted
+The network is open, but a voice room is limited to people with its code. The
+code is never sent: greetings carry a short proof tied to the sender's address
+and session. Someone could still guess a short code offline, so prefer **New
+room** over a word, and change rooms if a code leaks. Names come from EasyTier
+hostnames and are not a proof of identity. People may join after you unmute. Audio relies on EasyTier's encrypted
 tunnel and is not recorded by Blur Online.
 
 The voice worker binds UDP 50124 to the local overlay IPv4. It exchanges
 small presence packets with listed playing PCs and sends audio only after
 a two-way response. Each active speaker targets 24 kbit/s of encoded audio
 per listener plus headers and tunnel overhead. Traffic scales with listeners.
-Use up to 16 PCs on the overlay, excluding the relay.
+A room holds up to 16 people. Players outside your room get one small greeting
+every five seconds.
 
 ## Compatibility
 
-The current voice protocol (BVO2) requires a fresh reply to each new probe.
-December 23 native clients (BVO1) cannot join this room. The updated app
+The current voice protocol (BVO3) adds room codes. Earlier native clients (BVO1
+and BVO2) cannot join. The updated app
 warns when it receives an older voice greeting. Tunnel and game discovery
 settings are unchanged.
 

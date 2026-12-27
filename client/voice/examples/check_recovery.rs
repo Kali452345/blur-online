@@ -1,6 +1,6 @@
 //! The shell harness supplies three isolated loopback addresses. This forwarder
 //! lets the real room sockets and codec run against a deterministic packet trace.
-use blur_online_core::voice::{Body, Packet, Player, Route, PORT};
+use blur_online_core::voice::{proof, Body, Packet, Player, Route, HEADER, MAX_AUDIO, PORT};
 use blur_voice::room::{level, Room, FRAME};
 use std::{
     collections::BTreeMap,
@@ -22,7 +22,7 @@ fn endpoint(n: u8) -> Room {
                 name: "Test peer".into(),
             },
         )]),
-    })
+    }, "TEST")
     .expect("test endpoint")
 }
 fn main() {
@@ -81,8 +81,14 @@ fn main() {
                 Err(e) => panic!("forwarder: {e}"),
             };
             let dest = if addr.ip() == ip(2) { 254 } else { 2 };
-            let packet = Packet::parse(&buf[..n]).expect("voice packet");
-            if dest == 254 && ms == 2000 && matches!(packet.body, Body::Hello { muted: false }) {
+            // Both ends see the forwarder's address, so greetings must prove it.
+            let mut out = [0; HEADER + MAX_AUDIO];
+            let mut packet = Packet::parse(&buf[..n]).expect("voice packet");
+            if let Body::Hello { proof: shown, .. } = &mut packet.body {
+                *shown = proof("TEST", packet.sender, ip(3));
+            }
+            assert_eq!(packet.write(&mut out), n);
+            if dest == 254 && ms == 2000 && matches!(packet.body, Body::Hello { muted: false, .. }) {
                 dropped = true;
                 continue;
             }
@@ -97,9 +103,9 @@ fn main() {
             }
             if matches!(packet.body, Body::Audio(_)) && packet.sequence == 10 {
                 duplicate = true;
-                inflight.push((ms + 600, dest, buf[..n].to_vec()));
+                inflight.push((ms + 600, dest, out[..n].to_vec()));
             }
-            inflight.push((ms + 40, dest, buf[..n].to_vec()));
+            inflight.push((ms + 40, dest, out[..n].to_vec()));
         }
     }
     assert!(dropped && duplicate && resumed);

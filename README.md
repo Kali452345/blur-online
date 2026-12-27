@@ -53,26 +53,27 @@ and compare `certutil -hashfile BlurOnline.exe SHA256` with the published
 Everything else (network key, relay address, firewall rules) is preconfigured.
 
 **This is an open network.** Everyone who downloads the release joins the same
-LAN. Other players can see your PC name, join your lobby and hear you in voice
-chat when you unmute.
+LAN. Other players can see your PC name and join your lobby. Voice chat is
+separate: only people with your room code can hear you.
 For a private group, [run your own relay](docs/deployment.md) and build the
 launcher with your own key. See [docs/security.md](docs/security.md).
 
 ### Limits of the shared network
 
 * About 250 players can be online at once (one `/24` subnet).
-* Voice chat is one shared room and pauses for everyone while more than 16
-  players are online.
-* Players who cannot connect directly share the relay's 5 MB/s.
+* A voice room holds up to 16 people. There can be many rooms.
+* Players who cannot connect directly share the relay's 5 MB/s (5,000 kB/s in
+  total, not per player). A race is estimated at under 125 kB/s per player.
 * There are no accounts, so nobody can be banned individually.
 
 ## Voice chat
 
 With the tunnel on, choose **Play → Join voice** in Windows or run
-`blur-online voice` on Linux. Everyone starts muted. Unmute to use voice
+`blur-online voice` on Linux. Select **New room**
+and send the code to your friends, or enter theirs. Everyone starts muted. Unmute to use voice
 activation, or enable hold-to-talk with F8 on Windows and X11. The movable
-always-on-top panel shows active speakers, voice ping, jitter and probe loss. The room is shared by everyone on the
-network. See [voice setup, controls and privacy](docs/voice.md).
+always-on-top panel shows active speakers, voice ping, jitter and probe loss. Only people with the
+same room code hear each other. See [voice setup, controls and privacy](docs/voice.md).
 
 ## Linux (Lutris / Wine)
 

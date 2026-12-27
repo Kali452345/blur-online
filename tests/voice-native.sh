@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} != --lab ]]; then
-    (cd client && cargo build --release --locked -p blur-voice --example check_pair --example check_recovery)
+    (cd client && cargo build --release --locked -p blur-voice --example check_pair --example check_recovery --example check_crowd)
     exec unshare --user --map-root-user --net bash tests/voice-native.sh --lab
 fi
 [[ $(readlink /proc/self/ns/net) != "$(readlink /proc/1/ns/net)" ]] || exit 1
@@ -22,6 +22,9 @@ ip link set lo up
 for n in 2 3 254; do ip addr add "10.77.50.$n/32" dev lo; done
 "$(dirname "$probe")/check_recovery"
 for n in 2 3 254; do ip addr del "10.77.50.$n/32" dev lo; done
+for n in {2..254}; do ip addr add "10.77.50.$n/32" dev lo; done
+"$(dirname "$probe")/check_crowd"
+for n in {2..254}; do ip addr del "10.77.50.$n/32" dev lo; done
 unshare -n sleep 60 & remote=$!
 pids+=("$remote")
 peer(){ nsenter -t "$remote" -n "$@"; }
@@ -48,6 +51,10 @@ for _ in {1..20}; do
     sleep .2
 done
 peer ping -qc1 -W1 10.77.50.254 >/dev/null
+"$probe" 10.77.50.254 stranger & a=$!
+pids+=("$a")
+peer "$probe" 10.77.50.2 2>/dev/null && { echo "different codes joined" >&2; exit 1; }
+wait "$a"
 "$probe" 10.77.50.254 & a=$!
 pids+=("$a")
 peer "$probe" 10.77.50.2

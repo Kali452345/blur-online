@@ -64,7 +64,7 @@ For the next person (or future you) picking this up.
 ./packaging/build-runtime.sh            # runtime.zip + manifest
 ./scripts/build-client.sh               # Windows launcher
 ./scripts/build-linux-voice.sh          # Linux desktop voice client
-(cd client/core && cargo test)          # 38 tests
+(cd client/core && cargo test)          # 41 tests
 cp client/target/x86_64-pc-windows-gnu/release/BlurOnline.exe dist/
 cd dist && sha256sum BlurOnline.exe > SHA256SUMS
 ```

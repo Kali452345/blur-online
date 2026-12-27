@@ -248,10 +248,7 @@ mod tests {
         assert_eq!(local_address(&peers).as_deref(), Some("10.77.50.5/24"));
         // No lease yet, and never someone else's address.
         assert_eq!(local_address(&peers[..2]), None);
-        assert_eq!(
-            relay_peer(&peers, "blur-relay").unwrap().ipv4,
-            "10.77.50.1"
-        );
+        assert_eq!(relay_peer(&peers, "blur-relay").unwrap().ipv4, "10.77.50.1");
         assert_eq!(game_players(&peers, "blur-relay").len(), 1);
     }
 

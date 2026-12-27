@@ -1,8 +1,10 @@
 //! Voice is an opt-in, unicast room inside the existing EasyTier network.
 //! Peer presence permits a handshake, never transmission of microphone audio.
+//! The network is open, so a handshake also needs the room code.
 use crate::protocol::{PeerInfo, Role};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::Ipv4Addr,
     time::{Duration, Instant},
 };
@@ -12,8 +14,33 @@ pub mod playout;
 pub const PORT: u16 = 50124;
 pub const MAX_AUDIO: usize = 400;
 pub const HEADER: usize = 29;
-pub const MAGIC: &[u8; 4] = b"BVO2";
-pub const MAX_PLAYERS: usize = 16;
+pub const MAGIC: &[u8; 4] = b"BVO3";
+/// People in one voice room, including us. The network itself can be larger.
+pub const MAX_ROOM: usize = 16;
+pub type Proof = [u8; 8];
+
+/// Letters and digits only, so `abcd-efgh` and `ABCD EFGH` are the same room.
+pub fn room_code(text: &str) -> Option<String> {
+    let code: String = text
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (4..=24).contains(&code.len()).then_some(code)
+}
+
+/// Shows knowledge of the room code without sending it. Greetings go to every
+/// player, so the address and session are included: a stranger who receives
+/// one cannot replay it as their own.
+pub fn proof(code: &str, sender: u64, ip: Ipv4Addr) -> Proof {
+    let mut hash = Sha256::new();
+    hash.update(b"blur-voice-room\0");
+    hash.update(sender.to_be_bytes());
+    hash.update(ip.octets());
+    hash.update(code.as_bytes());
+    let digest = hash.finalize();
+    std::array::from_fn(|i| digest[i])
+}
 pub const TIMEOUT: Duration = Duration::from_secs(3);
 pub const PERIOD: Duration = Duration::from_millis(20);
 
@@ -58,6 +85,7 @@ impl Route {
         let local = player_ip(ours)?;
         let mut players = BTreeMap::new();
         let mut found = false;
+        let mut ambiguous = BTreeSet::new();
         for p in peers {
             let role = p.role(relay);
             if role == Role::Local {
@@ -95,16 +123,18 @@ impl Route {
                 )
                 .is_some()
             {
-                return None;
+                ambiguous.insert(ip);
             }
         }
-        (found && players.len() < MAX_PLAYERS).then_some(Self { local, players })
+        // Two strangers sharing an address must not end voice for the rest.
+        players.retain(|ip, _| !ambiguous.contains(ip));
+        found.then_some(Self { local, players })
     }
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Body<'a> {
-    Hello { muted: bool },
+    Hello { muted: bool, proof: Proof },
     Audio(&'a [u8]),
     Leave,
     Ack,
@@ -133,8 +163,9 @@ impl<'a> Packet<'a> {
         let echo = u64::from_be_bytes(bytes[13..21].try_into().ok()?);
         let sequence = u32::from_be_bytes(bytes[21..25].try_into().ok()?);
         let body = match (bytes[4], &bytes[HEADER..]) {
-            (0 | 1, []) => Body::Hello {
+            (0 | 1, data) => Body::Hello {
                 muted: bytes[4] == 1,
+                proof: data.try_into().ok()?,
             },
             (2, data) if !data.is_empty() => Body::Audio(data),
             (3, []) => Body::Leave,
@@ -156,7 +187,10 @@ impl<'a> Packet<'a> {
         buf[21..25].copy_from_slice(&self.sequence.to_be_bytes());
         buf[25..29].copy_from_slice(&self.generation.to_be_bytes());
         buf[4] = match self.body {
-            Body::Hello { muted } => muted as u8,
+            Body::Hello { muted, proof } => {
+                buf[HEADER..HEADER + proof.len()].copy_from_slice(&proof);
+                muted as u8
+            }
             Body::Audio(data) => {
                 if data.is_empty() || data.len() > MAX_AUDIO {
                     return 0;
@@ -167,10 +201,10 @@ impl<'a> Packet<'a> {
             Body::Leave => 3,
             Body::Ack => 4,
         };
-        if let Body::Audio(data) = self.body {
-            HEADER + data.len()
-        } else {
-            HEADER
+        match self.body {
+            Body::Audio(data) => HEADER + data.len(),
+            Body::Hello { proof, .. } => HEADER + proof.len(),
+            _ => HEADER,
         }
     }
 }
@@ -349,8 +383,14 @@ mod tests {
     fn packet_bounds_and_shape() {
         let mut buf = [0; HEADER + MAX_AUDIO];
         for body in [
-            Body::Hello { muted: true },
-            Body::Hello { muted: false },
+            Body::Hello {
+                muted: true,
+                proof: [7; 8],
+            },
+            Body::Hello {
+                muted: false,
+                proof: [0; 8],
+            },
             Body::Audio(&[1, 2, 3]),
             Body::Leave,
             Body::Ack,
@@ -373,6 +413,34 @@ mod tests {
         assert!(Packet::parse(&buf).is_none());
     }
     #[test]
+    fn a_full_network_still_has_voice() {
+        let mut peers = vec![PeerInfo {
+            cost: "Local".into(),
+            ipv4: "10.77.50.2".into(),
+            ..Default::default()
+        }];
+        peers.extend((3..=254).map(|n| PeerInfo {
+            cost: "p2p".into(),
+            ipv4: format!("10.77.50.{n}"),
+            id: n.to_string(),
+            ..Default::default()
+        }));
+        let r = Route::from_peers("10.77.50.2", &peers, "relay").unwrap();
+        assert_eq!(r.players.len(), 252);
+    }
+    #[test]
+    fn room_codes_match_loosely_and_proofs_cannot_be_reused() {
+        assert_eq!(room_code(" abcd-efgh ").as_deref(), Some("ABCDEFGH"));
+        assert_eq!(room_code("a-b c"), None);
+        assert_eq!(room_code(&"x".repeat(25)), None);
+        let (a, b) = (Ipv4Addr::new(10, 77, 50, 2), Ipv4Addr::new(10, 77, 50, 3));
+        let p = proof("ABCDEFGH", 9, a);
+        assert_eq!(p, proof("ABCDEFGH", 9, a));
+        assert_ne!(p, proof("ABCDEFGJ", 9, a));
+        assert_ne!(p, proof("ABCDEFGH", 9, b));
+        assert_ne!(p, proof("ABCDEFGH", 8, a));
+    }
+    #[test]
     fn gates_voice_on_unambiguous_overlay_addresses() {
         let me = "10.77.50.2";
         let mut peers = vec![PeerInfo {
@@ -391,9 +459,18 @@ mod tests {
         let r = Route::from_peers(me, &peers, "relay").unwrap();
         assert_eq!(r.players.len(), 1);
         assert!(Route::from_peers("192.168.1.1", &peers, "relay").is_none());
+        // An address claimed twice is dropped, everyone else stays.
         peers.push(peers[4].clone());
-        assert!(Route::from_peers(me, &peers, "relay").is_none());
-        peers.pop();
+        peers.push(PeerInfo {
+            ipv4: "10.77.50.9".into(),
+            ..peers[4].clone()
+        });
+        let r = Route::from_peers(me, &peers, "relay").unwrap();
+        assert_eq!(
+            r.players.keys().copied().collect::<Vec<_>>(),
+            [Ipv4Addr::new(10, 77, 50, 9)]
+        );
+        peers.truncate(5);
         peers[4].ipv4 = me.into();
         assert!(Route::from_peers(me, &peers, "relay").is_none());
     }
